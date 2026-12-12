@@ -73,7 +73,7 @@ function listen() {
     render();
   }, () => show("denied")));
   cleanOldRequests();
-  // Re-render every 30 s so "last seen" and parent-mode minutes stay current.
+  // Re-render every 30 s so "last seen", "not responding" and parent-mode minutes stay current.
   const t = setInterval(render, 30_000);
   unsubs.push(() => clearInterval(t));
 }
@@ -98,10 +98,19 @@ function ago(ms) {
   return `לפני ${Math.round(h / 24)} ימים`;
 }
 
+// The TV writes lastSeen every minute. Firebase's own "offline" flag can lag by many minutes
+// when the connection dies abruptly, so silence for 2.5 minutes counts as not responding.
+const SILENT_MS = 150_000;
+
 function renderStatus() {
   const st = state.status;
   const el = $("st-online");
-  if (st.online) {
+  const silent = !st.lastSeen || serverNow() - st.lastSeen > SILENT_MS;
+  if (st.online && silent) {
+    el.className = "warn";
+    el.textContent = "הטלוויזיה לא מגיבה כרגע. ייתכן שהיא כבויה או בלי אינטרנט. השינויים יחולו כשהיא תחזור." +
+      (st.lastSeen ? ` (נראתה ${ago(st.lastSeen)})` : "");
+  } else if (st.online) {
     el.className = "good";
     el.textContent = st.screenOn === false ? "הטלוויזיה מחוברת, המסך כבוי" : "הטלוויזיה מחוברת";
   } else {
