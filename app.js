@@ -5,7 +5,7 @@ import {
   getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
-  getDatabase, ref, onValue, get, set, update, remove,
+  getDatabase, ref, onValue, get, set, update, remove, push,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-database.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -14,7 +14,7 @@ const auth = getAuth(app);
 const db = getDatabase(app);
 
 const $ = (id) => document.getElementById(id);
-const views = ["loading", "signin", "denied", "pair", "main"];
+const views = ["loading", "signin", "denied", "pair", "main", "editor"];
 function show(name) {
   for (const v of views) $("view-" + v).hidden = v !== name;
 }
@@ -78,15 +78,23 @@ function listen() {
   unsubs.push(() => clearInterval(t));
 }
 
+// An open editor keeps its own draft, so new data from the TV (usage arrives every minute)
+// must not throw the parent out of it.
+let editing = null;
+
 function render() {
   if (!state.tv) { show("pair"); return; }
-  show("main");
+  show(editing ? "editor" : "main");
   renderStatus();
   renderLock();
+  renderTimeLeft();
   renderRequests();
   renderPending();
   renderParent();
   renderApps();
+  renderDevice();
+  renderGroups();
+  renderFinish();
 }
 
 function ago(ms) {
@@ -194,7 +202,12 @@ async function resolve(id, r, how) {
   const changes = {};
   if (how === "approve") {
     if (r.type === "unlock") changes["config/deviceBlocked"] = false;
-    if (r.type === "unblock" && r.pkg) changes[`config/blockedApps/${key(r.pkg)}`] = null;
+    if (r.type === "unblock" && r.pkg) {
+      changes[`config/blockedApps/${key(r.pkg)}`] = null;
+      // The block may come from the app's group instead.
+      const gid = state.config.apps?.[key(r.pkg)]?.group;
+      if (gid && state.config.groups?.[gid]?.blocked) changes[`config/groups/${gid}/blocked`] = false;
+    }
     if (r.type === "approve" && r.pkg) {
       const fit = state.status.apps?.[key(r.pkg)]?.fit;
       if (fit != null) changes[`config/approved/${key(r.pkg)}`] = fit;
@@ -251,14 +264,27 @@ function renderApps() {
   const blocked = state.config.blockedApps || {};
   for (const a of appsSorted()) {
     const li = document.createElement("li");
-    const left = document.createElement("div");
+    const info = document.createElement("div");
+    info.className = "info";
     const n = document.createElement("div");
     n.className = "ltr name";
     n.textContent = a.label;
     const s = document.createElement("div");
     s.className = "muted small";
-    s.textContent = blocked[a.k] ? "חסומה" : isPending(a) ? "מחכה לאישור" : "מותרת";
-    left.append(n, s);
+    const parts = [blocked[a.k] ? "חסומה" : isPending(a) ? "מחכה לאישור" : "מותרת"];
+    const used = usedMinutes(a.k);
+    if (used) parts.push(`היום ${used} דקות`);
+    const g = groupName(state.config.apps?.[a.k]?.group);
+    if (g) parts.push(g);
+    s.textContent = parts.join(" · ");
+    info.append(n, s);
+    const rules = appRulesSummary(a.k);
+    if (rules) {
+      const r = document.createElement("div");
+      r.className = "muted small";
+      r.textContent = rules;
+      info.append(r);
+    }
 
     const sw = document.createElement("label");
     sw.className = "switch";
@@ -268,7 +294,10 @@ function renderApps() {
     cb.setAttribute("aria-label", "חסימה");
     cb.onchange = () => set(ref(db, `home/config/blockedApps/${a.k}`), cb.checked ? true : null);
     sw.append(cb, document.createElement("span"));
-    li.append(left, sw);
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.append(button("הגדרות", "", () => openAppEditor(a)), sw);
+    li.append(info, actions);
     list.append(li);
   }
   if (!list.children.length) {
@@ -302,6 +331,409 @@ for (const b of document.querySelectorAll("[data-parent]")) {
   };
 }
 $("btn-parent-end").onclick = () => set(ref(db, "home/config/parentMode"), { on: false, untilServer: null });
+
+// ---------- time: usage and what is left ----------
+
+const DAY_NAMES = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+const DAY_LETTERS = ["א", "ב", "ג", "ד", "ה", "ו", "ש"];
+
+// The usage day starts at 04:00 Israel time, as on the TV.
+function usageDay(ms) {
+  const f = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  });
+  const p = Object.fromEntries(f.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  let t = Date.UTC(+p.year, +p.month - 1, +p.day);
+  if (+p.hour < 4) t -= 86_400_000;
+  const d = new Date(t);
+  return { day: d.toISOString().slice(0, 10), weekday: d.getUTCDay() };
+}
+
+function todayUsage() {
+  const u = state.status.usage;
+  return u && u.day === usageDay(serverNow()).day ? u : null;
+}
+
+function usedMinutes(k) {
+  const sec = todayUsage()?.apps?.[k] || 0;
+  return Math.round(sec / 60);
+}
+
+function renderTimeLeft() {
+  const { weekday } = usageDay(serverNow());
+  const limit = state.config.deviceLimit?.["d" + weekday];
+  const used = Math.floor((todayUsage()?.device || 0) / 60);
+  const el = $("time-left");
+  if (limit == null) {
+    el.textContent = used ? `היום נצפו ${used} דקות. אין מגבלה יומית לכל הטלוויזיה.` : "אין מגבלה יומית לכל הטלוויזיה.";
+  } else {
+    el.textContent = `נשארו היום ${Math.max(0, limit - used)} דקות מתוך ${limit}.`;
+  }
+}
+
+// ---------- rule summaries ----------
+
+function groupName(id) {
+  if (!id) return "";
+  if (id === "unlimited") return "ללא הגבלה";
+  return state.config.groups?.[id]?.name ? `קבוצה: ${state.config.groups[id].name}` : "";
+}
+
+function hhmm(min) {
+  return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+}
+
+function daysText(days) {
+  if (!days || days.length === 7) return "כל יום";
+  return [...days].sort().map((d) => DAY_LETTERS[+d]).join(" ");
+}
+
+function limitSummary(l) {
+  if (!l) return "";
+  const vals = [0, 1, 2, 3, 4, 5, 6].map((d) => l["d" + d]);
+  if (vals.every((v) => v == null)) return "";
+  if (vals.every((v) => v === vals[0])) return `${vals[0]} דקות ביום`;
+  // Runs of equal days read better: "א–ה 90 דקות, ו–ש 120 דקות".
+  const runs = [];
+  for (let d = 0; d < 7; d++) {
+    const last = runs.at(-1);
+    if (last && last.v === vals[d]) last.to = d; else runs.push({ from: d, to: d, v: vals[d] });
+  }
+  return "זמן יומי: " + runs.map((r) => {
+    const days = r.from === r.to ? DAY_LETTERS[r.from] : `${DAY_LETTERS[r.from]}–${DAY_LETTERS[r.to]}`;
+    return `${days} ${r.v == null ? "בלי מגבלה" : r.v + " דקות"}`;
+  }).join(", ");
+}
+
+function hoursSummary(h) {
+  const ws = Object.values(h?.windows || {});
+  if (!ws.length) return "";
+  const range = (w) => w.start === w.end ? `כל היום (${daysText(w.days)})` : `מ־${hhmm(w.start)} עד ${hhmm(w.end)} (${daysText(w.days)})`;
+  return (h.mode === "allowed" ? "מותר רק " : "חסום ") + ws.map(range).join("; ");
+}
+
+function appRulesSummary(k) {
+  const r = state.config.apps?.[k];
+  if (!r) return "";
+  return [r.group === "unlimited" ? "" : limitSummary(r.limit), hoursSummary(r.hours)].filter(Boolean).join(" · ");
+}
+
+function renderDevice() {
+  const parts = [limitSummary(state.config.deviceLimit), hoursSummary(state.config.deviceHours)].filter(Boolean);
+  $("device-summary").textContent = parts.length ? parts.join(" · ") : "אין מגבלת זמן ואין שעות חסומות.";
+}
+
+function membersOf(id) {
+  return appsSorted().filter((a) => state.config.apps?.[a.k]?.group === id);
+}
+
+function renderGroups() {
+  const list = $("groups-list");
+  list.replaceChildren();
+  const entries = [["unlimited", { name: "ללא הגבלה" }], ...Object.entries(state.config.groups || {})
+    .sort(([, a], [, b]) => (a.name || "").localeCompare(b.name || ""))];
+  for (const [id, g] of entries) {
+    const li = document.createElement("li");
+    const info = document.createElement("div");
+    info.className = "info";
+    const n = document.createElement("div");
+    n.className = "name";
+    n.textContent = g.name || "קבוצה בלי שם";
+    const s = document.createElement("div");
+    s.className = "muted small";
+    const members = membersOf(id);
+    const parts = [members.length === 0 ? "אין אפליקציות" : members.length === 1 ? "אפליקציה אחת" : `${members.length} אפליקציות`];
+    if (id === "unlimited") parts.push("לא נספרות בזמן היומי");
+    else {
+      if (g.blocked) parts.push("חסומה");
+      const l = limitSummary(g.limit); if (l) parts.push(l);
+      const h = hoursSummary(g.hours); if (h) parts.push(h);
+    }
+    s.textContent = parts.join(" · ");
+    info.append(n, s);
+    li.append(info, button("עריכה", "", () => openGroupEditor(id)));
+    list.append(li);
+  }
+}
+
+function renderFinish() {
+  const f = state.config.finish || {};
+  $("finish-on").checked = f.enabled !== false;
+  $("finish-minutes").value = String(f.minutes || 10);
+}
+$("finish-on").onchange = () => set(ref(db, "home/config/finish/enabled"), $("finish-on").checked);
+$("finish-minutes").onchange = () => set(ref(db, "home/config/finish/minutes"), Number($("finish-minutes").value));
+
+// ---------- editor ----------
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+/** Minutes per weekday. An empty box means no limit that day; 0 means none at all. */
+function limitEditor(limit, title) {
+  const box = el("div", "section");
+  box.append(el("h3", "", title), el("p", "muted small", "משאירים ריק כדי שלא תהיה מגבלה באותו יום. 0 פירושו בלי זמן בכלל."));
+  const all = el("div", "row");
+  const allInput = el("input");
+  allInput.type = "number"; allInput.min = "0"; allInput.max = "1440"; allInput.inputMode = "numeric";
+  allInput.placeholder = "דקות לכל הימים";
+  const inputs = [];
+  all.append(allInput, button("לכל הימים", "", () => { for (const i of inputs) i.value = allInput.value; }));
+  const grid = el("div", "days");
+  for (let d = 0; d < 7; d++) {
+    const i = el("input");
+    i.type = "number"; i.min = "0"; i.max = "1440"; i.inputMode = "numeric"; i.placeholder = "בלי מגבלה";
+    const v = limit?.["d" + d];
+    if (v != null) i.value = String(v);
+    i.setAttribute("aria-label", `דקות ביום ${DAY_NAMES[d]}`);
+    inputs.push(i);
+    grid.append(el("span", "", DAY_NAMES[d]), i);
+  }
+  box.append(all, grid);
+  return {
+    el: box,
+    read() {
+      const out = {};
+      inputs.forEach((i, d) => {
+        if (i.value.trim() === "") return;
+        const n = Math.round(Number(i.value));
+        if (Number.isFinite(n)) out["d" + d] = Math.min(1440, Math.max(0, n));
+      });
+      return Object.keys(out).length ? out : null;
+    },
+  };
+}
+
+function parseTime(v) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(v || "");
+  return m ? Math.min(23, +m[1]) * 60 + Math.min(59, +m[2]) : null;
+}
+
+function hoursEditor(hours, title) {
+  const box = el("div", "section");
+  box.append(el("h3", "", title));
+  const mode = el("select");
+  mode.setAttribute("aria-label", "סוג ההגבלה");
+  for (const [v, t] of [["none", "בלי הגבלת שעות"], ["blocked", "חסום בשעות האלה"], ["allowed", "מותר רק בשעות האלה"]]) {
+    const o = el("option", "", t); o.value = v; mode.append(o);
+  }
+  const ws = Object.values(hours?.windows || {});
+  mode.value = ws.length ? (hours.mode === "allowed" ? "allowed" : "blocked") : "none";
+  const list = el("div");
+  const hint = el("p", "muted small", "טווח שעובר את חצות, למשל מ־20:30 עד 07:00, נמשך עד הבוקר שאחרי. אותה שעה בהתחלה ובסוף פירושה כל היום.");
+  const rows = [];
+
+  function addWindow(w) {
+    const box = el("div", "window");
+    const times = el("div", "times");
+    const from = el("input"); from.type = "time"; from.value = hhmm(w?.start ?? 20 * 60);
+    const to = el("input"); to.type = "time"; to.value = hhmm(w?.end ?? 7 * 60);
+    from.setAttribute("aria-label", "משעה"); to.setAttribute("aria-label", "עד שעה");
+    times.append(el("span", "", "מ־"), from, el("span", "", "עד"), to);
+    const chips = el("div", "chips");
+    const boxes = [];
+    const days = w?.days ?? "0123456";
+    for (let d = 0; d < 7; d++) {
+      const c = el("label", "chip");
+      const cb = el("input"); cb.type = "checkbox"; cb.checked = days.includes(String(d));
+      cb.setAttribute("aria-label", DAY_NAMES[d]);
+      c.append(cb, el("span", "", DAY_LETTERS[d]));
+      boxes.push(cb);
+      chips.append(c);
+    }
+    const row = { box, read: () => ({
+      start: parseTime(from.value), end: parseTime(to.value),
+      days: boxes.map((b, d) => (b.checked ? String(d) : "")).join(""),
+    }) };
+    box.append(times, chips, button("הסרת הטווח", "link", () => { rows.splice(rows.indexOf(row), 1); box.remove(); }));
+    rows.push(row);
+    list.append(box);
+  }
+  ws.forEach(addWindow);
+  const add = button("הוספת טווח שעות", "", () => addWindow(null));
+  const sync = () => { const on = mode.value !== "none"; list.hidden = add.hidden = hint.hidden = !on; if (on && !rows.length) addWindow(null); };
+  mode.onchange = sync;
+  box.append(mode, hint, list, add);
+  sync();
+  return {
+    el: box,
+    read() {
+      if (mode.value === "none") return { value: null };
+      const windows = {};
+      for (const [i, r] of rows.map((r) => r.read()).entries()) {
+        if (r.start == null || r.end == null) return { error: "יש טווח שעות בלי שעה מלאה." };
+        if (!r.days) return { error: "בכל טווח שעות צריך לבחור לפחות יום אחד." };
+        windows["w" + i] = r;
+      }
+      if (!Object.keys(windows).length) return { error: "צריך להוסיף לפחות טווח שעות אחד, או לבחור בלי הגבלת שעות." };
+      return { value: { mode: mode.value, windows } };
+    },
+  };
+}
+
+function openEditor({ title, name, build, save, del }) {
+  editing = true;
+  $("ed-title").textContent = title;
+  $("ed-name").textContent = name || "";
+  $("ed-name").hidden = !name;
+  $("ed-msg").textContent = "";
+  const body = $("ed-body");
+  body.replaceChildren();
+  const parts = build(body);
+  $("ed-save").onclick = async () => {
+    $("ed-msg").textContent = "";
+    const err = await save(parts);
+    if (err) { $("ed-msg").textContent = err; return; }
+    closeEditor();
+  };
+  $("ed-cancel").onclick = closeEditor;
+  $("ed-delete").hidden = !del;
+  $("ed-delete").onclick = async () => { if (confirm("למחוק את הקבוצה? האפליקציות שבה יישארו בלי קבוצה.")) { await del(); closeEditor(); } };
+  show("editor");
+  window.scrollTo(0, 0);
+}
+
+function closeEditor() {
+  editing = null;
+  render();
+}
+
+function openAppEditor(a) {
+  const cur = state.config.apps?.[a.k] || {};
+  openEditor({
+    title: "הגדרות זמן לאפליקציה",
+    name: a.label,
+    build(body) {
+      const gsec = el("div", "section");
+      gsec.append(el("h3", "", "קבוצה"));
+      const sel = el("select");
+      sel.setAttribute("aria-label", "קבוצה");
+      const opts = [["", "בלי קבוצה"], ["unlimited", "ללא הגבלה (אפליקציות למידה)"],
+        ...Object.entries(state.config.groups || {}).map(([id, g]) => [id, g.name || "קבוצה בלי שם"])];
+      for (const [v, t] of opts) { const o = el("option", "", t); o.value = v; sel.append(o); }
+      sel.value = cur.group && (cur.group === "unlimited" || state.config.groups?.[cur.group]) ? cur.group : "";
+      gsec.append(sel);
+      const limit = limitEditor(cur.limit, "זמן יומי לאפליקציה הזו");
+      const note = el("p", "muted small", "לאפליקציות ללא הגבלה אין זמן יומי, והן לא נספרות בזמן של כל הטלוויזיה. חסימה ושעות חסומות עדיין חלות עליהן.");
+      const showLimit = () => { limit.el.hidden = sel.value === "unlimited"; note.hidden = sel.value !== "unlimited"; };
+      sel.onchange = showLimit;
+      gsec.append(note);
+      const hours = hoursEditor(cur.hours, "שעות");
+      body.append(gsec, limit.el, hours.el);
+      showLimit();
+      return { sel, limit, hours };
+    },
+    async save({ sel, limit, hours }) {
+      const h = hours.read();
+      if (h.error) return h.error;
+      const v = { group: sel.value || null, limit: sel.value === "unlimited" ? null : limit.read(), hours: h.value };
+      await set(ref(db, `home/config/apps/${a.k}`), v.group || v.limit || v.hours ? v : null);
+    },
+  });
+}
+
+$("btn-device-edit").onclick = () => openEditor({
+  title: "כללי זמן לכל הטלוויזיה",
+  build(body) {
+    const limit = limitEditor(state.config.deviceLimit, "זמן מסך יומי");
+    const hours = hoursEditor(state.config.deviceHours, "שעות לכל הטלוויזיה");
+    body.append(
+      el("p", "muted small", "הזמן היומי נספר בכל האפליקציות חוץ מאלה שבקבוצת ללא הגבלה. בשעות חסומות כל הטלוויזיה ננעלת."),
+      limit.el, hours.el,
+    );
+    return { limit, hours };
+  },
+  async save({ limit, hours }) {
+    const h = hours.read();
+    if (h.error) return h.error;
+    await update(ref(db, "home/config"), { deviceLimit: limit.read(), deviceHours: h.value });
+  },
+});
+
+function membersEditor(id) {
+  const box = el("div", "section");
+  box.append(el("h3", "", "אפליקציות בקבוצה"));
+  const boxes = [];
+  for (const a of appsSorted()) {
+    const row = el("label", "member");
+    const cb = el("input"); cb.type = "checkbox";
+    const g = state.config.apps?.[a.k]?.group;
+    cb.checked = g === id;
+    const name = el("span", "ltr name", a.label);
+    row.append(cb, name);
+    // Ticking it moves the app here: it can only be in one group.
+    if (g && g !== id && groupName(g)) row.append(el("span", "muted small other", groupName(g)));
+    boxes.push({ a, cb, was: g === id });
+    box.append(row);
+  }
+  return { el: box, changes(newId) {
+    const out = {};
+    for (const { a, cb, was } of boxes) {
+      if (cb.checked && !was) out[`apps/${a.k}/group`] = newId;
+      if (!cb.checked && was) out[`apps/${a.k}/group`] = null;
+    }
+    return out;
+  } };
+}
+
+function openGroupEditor(id) {
+  if (id === "unlimited") {
+    openEditor({
+      title: "קבוצת ללא הגבלה",
+      build(body) {
+        body.append(el("p", "muted small", "לאפליקציות למידה. אין להן זמן יומי, הן לא נספרות בזמן של כל הטלוויזיה, ונפתחות גם אחרי שהזמן היומי נגמר. חסימה ושעות חסומות עדיין חלות עליהן."));
+        const members = membersEditor("unlimited");
+        body.append(members.el);
+        return { members };
+      },
+      async save({ members }) {
+        const ch = members.changes("unlimited");
+        if (Object.keys(ch).length) await update(ref(db, "home/config"), ch);
+      },
+    });
+    return;
+  }
+  const isNew = id == null;
+  const g = isNew ? {} : state.config.groups?.[id] || {};
+  openEditor({
+    title: isNew ? "קבוצה חדשה" : "עריכת קבוצה",
+    build(body) {
+      const nsec = el("div");
+      const name = el("input"); name.value = g.name || ""; name.placeholder = "שם הקבוצה, למשל משחקים";
+      name.setAttribute("aria-label", "שם הקבוצה");
+      const blk = el("div", "row between");
+      const sw = el("label", "switch");
+      const cb = el("input"); cb.type = "checkbox"; cb.checked = !!g.blocked; cb.setAttribute("aria-label", "חסימת הקבוצה");
+      sw.append(cb, el("span"));
+      blk.append(el("span", "", "לחסום את כל הקבוצה"), sw);
+      nsec.append(name, blk);
+      const members = membersEditor(id);
+      const limit = limitEditor(g.limit, "זמן יומי משותף");
+      const hours = hoursEditor(g.hours, "שעות");
+      body.append(nsec, members.el, limit.el, hours.el);
+      return { name, cb, members, limit, hours };
+    },
+    async save({ name, cb, members, limit, hours }) {
+      if (!name.value.trim()) return "צריך לתת לקבוצה שם.";
+      const h = hours.read();
+      if (h.error) return h.error;
+      const gid = id || push(ref(db, "home/config/groups")).key;
+      const ch = members.changes(gid);
+      ch[`groups/${gid}`] = { name: name.value.trim(), blocked: cb.checked, limit: limit.read(), hours: h.value };
+      await update(ref(db, "home/config"), ch);
+    },
+    del: isNew ? null : async () => {
+      const ch = { [`groups/${id}`]: null };
+      for (const a of membersOf(id)) ch[`apps/${a.k}/group`] = null;
+      await update(ref(db, "home/config"), ch);
+    },
+  });
+}
+$("btn-group-new").onclick = () => openGroupEditor(null);
 
 // ---------- pairing ----------
 

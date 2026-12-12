@@ -36,6 +36,20 @@
       </div>
     </section>
 
+    <section id="view-editor" class="view" hidden>
+      <div class="card">
+        <h2 id="ed-title"></h2>
+        <p id="ed-name" class="ltr name"></p>
+        <div id="ed-body"></div>
+        <p id="ed-msg" class="warn"></p>
+        <div class="row wrap">
+          <button id="ed-save" class="primary">שמירה</button>
+          <button id="ed-cancel">ביטול</button>
+          <button id="ed-delete" class="danger" hidden>מחיקת הקבוצה</button>
+        </div>
+      </div>
+    </section>
+
     <section id="view-pair" class="view" hidden>
       <div class="card">
         <h2>חיבור הטלוויזיה</h2>
@@ -55,6 +69,7 @@
       <div class="card center">
         <p id="lock-state" class="state"></p>
         <button id="btn-lock" class="primary huge"></button>
+        <p id="time-left" class="muted"></p>
       </div>
 
       <div id="requests"></div>
@@ -78,7 +93,36 @@
 
       <div class="card">
         <h2>אפליקציות</h2>
+        <p class="muted small">המתג חוסם מיד. בכפתור ההגדרות קובעים זמן יומי, שעות וקבוצה.</p>
         <ul id="apps-list" class="list"></ul>
+      </div>
+
+      <div class="card">
+        <h2>כללי זמן לכל הטלוויזיה</h2>
+        <p id="device-summary" class="muted"></p>
+        <button id="btn-device-edit">עריכה</button>
+      </div>
+
+      <div class="card">
+        <h2>קבוצות אפליקציות</h2>
+        <p class="muted small">אפליקציות בקבוצה חולקות זמן יומי אחד. כל אפליקציה יכולה להיות רק בקבוצה אחת.</p>
+        <ul id="groups-list" class="list"></ul>
+        <button id="btn-group-new">קבוצה חדשה</button>
+      </div>
+
+      <div class="card">
+        <h2>לסיים את הפרק</h2>
+        <p class="muted small">כשהזמן היומי נגמר, הצפייה נעצרת ומוצעות עוד כמה דקות כדי לסיים את הפרק. אפשר לקבל את זה פעם אחת ביום, בלי קוד.</p>
+        <div class="row between">
+          <span>פעיל</span>
+          <label class="switch on-good"><input type="checkbox" id="finish-on" aria-label="לסיים את הפרק"><span></span></label>
+        </div>
+        <div class="row between">
+          <span>כמה דקות</span>
+          <select id="finish-minutes" aria-label="כמה דקות">
+            <option value="5">5</option><option value="10">10</option><option value="15">15</option>
+          </select>
+        </div>
       </div>
 
       <details class="card">
