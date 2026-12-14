@@ -91,6 +91,7 @@ function render() {
   renderRequests();
   renderPending();
   renderParent();
+  renderSystemSettings();
   renderApps();
   renderDevice();
   renderGroups();
@@ -130,11 +131,17 @@ function renderStatus() {
   if (st.protection === false) {
     p.className = "bad";
     p.textContent = "ההגנה בטלוויזיה כבויה! ייתכן שמישהו כיבה אותה.";
+  } else if (st.admin === false) {
+    p.className = "bad";
+    p.textContent = "ההגנה מפני מחיקת האפליקציה כבויה.";
   } else {
     p.className = "muted";
     p.textContent = st.protection ? "ההגנה פועלת" : "";
   }
 }
+
+// The TV's own Settings can uninstall or stop the app, so they open only for a while.
+const SETTINGS_OPEN_MS = 15 * 60_000;
 
 function renderLock() {
   const locked = !!state.config.deviceBlocked;
@@ -151,7 +158,8 @@ const requestText = {
   unlock: "מבקשים לבטל את נעילת הטלוויזיה",
   unblock: "מבקשים לבטל חסימה של אפליקציה",
   approve: "מבקשים לאשר אפליקציה חדשה",
-  settings: "מבקשים לפתוח את ההגדרות בטלוויזיה",
+  settings: "מבקשים לפתוח את ההגדרות של זמן מסך",
+  system: "מבקשים לפתוח את ההגדרות של הטלוויזיה",
 };
 
 function renderRequests() {
@@ -182,7 +190,7 @@ function renderRequests() {
     row.className = "row wrap";
     row.append(
       button("אישור", "primary", () => resolve(id, r, "approve")),
-      ...(r.type === "settings" ? [] : [button("מצב הורה", "", () => resolve(id, r, "parent"))]),
+      ...(r.type === "settings" || r.type === "system" ? [] : [button("מצב הורה", "", () => resolve(id, r, "parent"))]),
       button("דחייה", "", () => resolve(id, r, "refuse")),
     );
     card.append(row);
@@ -202,6 +210,7 @@ async function resolve(id, r, how) {
   const changes = {};
   if (how === "approve") {
     if (r.type === "unlock") changes["config/deviceBlocked"] = false;
+    if (r.type === "system") changes["config/settingsOpenUntilServer"] = serverNow() + SETTINGS_OPEN_MS;
     if (r.type === "unblock" && r.pkg) {
       changes[`config/blockedApps/${key(r.pkg)}`] = null;
       // The block may come from the app's group instead.
@@ -330,6 +339,19 @@ for (const b of document.querySelectorAll("[data-parent]")) {
     set(ref(db, "home/config/parentMode"), { on: true, untilServer });
   };
 }
+function renderSystemSettings() {
+  const until = state.config.settingsOpenUntilServer;
+  const open = until && until > serverNow();
+  $("sys-state").textContent = open
+    ? `פתוחות עוד ${Math.ceil((until - serverNow()) / 60000)} דקות`
+    : "נעולות. כך אי אפשר למחוק או לעצור את זמן מסך.";
+  $("btn-sys").textContent = open ? "נעילת ההגדרות עכשיו" : "פתיחה ל־15 דקות";
+}
+$("btn-sys").onclick = () => {
+  const until = state.config.settingsOpenUntilServer;
+  const open = until && until > serverNow();
+  set(ref(db, "home/config/settingsOpenUntilServer"), open ? null : serverNow() + SETTINGS_OPEN_MS);
+};
 $("btn-parent-end").onclick = () => set(ref(db, "home/config/parentMode"), { on: false, untilServer: null });
 
 // ---------- time: usage and what is left ----------
