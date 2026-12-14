@@ -56,6 +56,7 @@
         <p>בטלוויזיה, פתחו את ההגדרות של זמן מסך ובחרו "חיבור לטלפון". יופיע קוד בן 6 ספרות. הקלידו אותו כאן.</p>
         <input id="pair-code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" class="code" aria-label="קוד חיבור">
         <button id="btn-pair" class="primary big">חיבור</button>
+        <button id="btn-pair-cancel" class="link" hidden>ביטול</button>
         <p id="pair-msg" class="warn"></p>
       </div>
     </section>
@@ -143,7 +144,8 @@
       <p class="muted center small">
         <span>מחובר בתור</span><br>
         <span class="ltr" id="me"></span><br>
-        <button id="btn-signout" class="link">יציאה</button>
+        <button id="btn-signout" class="link">יציאה</button><br>
+        <button id="btn-repair" class="link">חיבור מחדש של הטלוויזיה</button>
       </p>
     </section>
   </main>

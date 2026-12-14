@@ -1,6 +1,6 @@
 // Network first, so a new version reaches the phone at once; the cache only makes the page open
 // when the connection is poor. Firebase traffic is live data and is never cached.
-const CACHE = "zman-v4";
+const CACHE = "zman-v5";
 const SHELL = ["./", "index.html", "style.css", "app.js", "firebase-config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {

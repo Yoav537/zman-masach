@@ -81,9 +81,12 @@ function listen() {
 // An open editor keeps its own draft, so new data from the TV (usage arrives every minute)
 // must not throw the parent out of it.
 let editing = null;
+// Re-pairing: after a reinstall the TV has a new identity and shows a new code.
+let repairing = false;
 
 function render() {
-  if (!state.tv) { show("pair"); return; }
+  $("btn-pair-cancel").hidden = !state.tv;
+  if (!state.tv || repairing) { show("pair"); return; }
   show(editing ? "editor" : "main");
   renderStatus();
   renderLock();
@@ -759,6 +762,9 @@ $("btn-group-new").onclick = () => openGroupEditor(null);
 
 // ---------- pairing ----------
 
+$("btn-repair").onclick = () => { repairing = true; render(); window.scrollTo(0, 0); };
+$("btn-pair-cancel").onclick = () => { repairing = false; $("pair-msg").textContent = ""; render(); };
+
 $("btn-pair").onclick = async () => {
   const code = $("pair-code").value.trim();
   const msg = $("pair-msg");
@@ -771,6 +777,8 @@ $("btn-pair").onclick = async () => {
     await set(ref(db, "home/tv"), p.uid);
     await remove(ref(db, `pairing/${code}`));
     $("pair-code").value = "";
+    repairing = false;
+    render();
   } catch (e) {
     msg.textContent = "החיבור נכשל. נסו שוב.";
   }
